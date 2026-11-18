@@ -8,6 +8,7 @@ use Monarc\Core\Entity\Sso\Identity;
 use Monarc\Core\Entity\Sso\Provider;
 use Monarc\Core\Entity\Sso\SsoSession;
 use Monarc\Core\Exception\Exception;
+use Monarc\Core\Provider\Sso\ExternalIdentityDto;
 use Monarc\Core\Provider\Sso\GenericOAuth2IdentityProvider;
 use Monarc\Core\Provider\Sso\IdentityProviderInterface;
 use Monarc\Core\Service\AuthenticationService;
@@ -346,11 +347,15 @@ class IdentityManagementService
         }
 
         if (!$identity) {
+            $identity = $this->autoLinkIdentity($providerCode, $provider, $externalIdentity);
+        }
+
+        if (!$identity) {
             $name = trim(($externalIdentity->firstname ?? '') . ' ' . ($externalIdentity->lastname ?? ''));
             $displayName = $name ?: ($externalIdentity->email ?: 'Utilisateur');
 
             throw new Exception(
-                "Votre compte d'identité numérique ($displayName - NPI: {$externalIdentity->providerIdentifier}) n'est associé à aucun compte utilisateur MONARC. " .
+                "Votre compte ($displayName - identifiant : {$externalIdentity->providerIdentifier}) n'est associé à aucun compte utilisateur MONARC. " .
                 "Veuillez contacter votre administrateur pour lier votre identifiant.",
                 403
             );
@@ -361,7 +366,7 @@ class IdentityManagementService
             throw new Exception("L'utilisateur MONARC lié à cette identité SSO n'existe plus.", 403);
         }
 
-        if (method_exists($user, 'getIsActive') && !$user->getIsActive()) {
+        if (!$user->isActive()) {
             throw new Exception("Votre compte utilisateur MONARC est désactivé.", 403);
         }
 
@@ -377,6 +382,45 @@ class IdentityManagementService
             'user'  => $user,
             'externalIdentity' => $externalIdentity,
         ];
+    }
+
+    // Lie à la première connexion le compte MONARC qui a l'email du login (si auto_link)
+    private function autoLinkIdentity(
+        string $providerCode,
+        Provider $provider,
+        ExternalIdentityDto $externalIdentity
+    ): ?Identity
+    {
+        if (empty($this->config['sso_providers'][$providerCode]['auto_link'])) {
+            return null;
+        }
+
+        $login = strtolower(trim((string)$externalIdentity->providerIdentifier));
+        if (filter_var($login, FILTER_VALIDATE_EMAIL) === false) {
+            return null;
+        }
+
+        $user = $this->em->getRepository($this->userEntityClass)->findOneBy(['email' => $login]);
+        if ($user === null) {
+            return null;
+        }
+        $identityRepo = $this->em->getRepository(Identity::class);
+        if ($identityRepo->findOneBy(['userId' => $user->getId(), 'provider' => $provider]) !== null) {
+            return null;
+        }
+
+        $identity = new Identity();
+        $identity->setUserId($user->getId());
+        $identity->setProvider($provider);
+        $identity->setProviderIdentifier($login);
+        if (!empty($externalIdentity->sub)) {
+            $identity->setSub($externalIdentity->sub);
+        }
+        $this->em->persist($identity);
+        $this->em->flush();
+        error_log("SSO : compte {$user->getId()} lié automatiquement à $providerCode ($login)");
+
+        return $identity;
     }
 
     private function generateOAuthState(string $providerCode, array $context = [], ?string $csrf = null): string
