@@ -44,7 +44,10 @@ class IdentityManagementService
             $providerInstance = $this->getProviderInstance($providerCode);
             $encodedState = $this->generateOAuthState($providerCode, [], $browserNonce);
 
-            return $providerInstance->getAuthorizationUrl($encodedState);
+            return $providerInstance->getAuthorizationUrl(
+                $encodedState,
+                $this->getPkceVerifier($providerCode, $browserNonce, $encodedState)
+            );
         } catch (\Throwable $e) {
             error_log('SSO : ' . $e->getMessage());
 
@@ -163,13 +166,21 @@ class IdentityManagementService
         }
     }
 
-    // Supprime les jetons TrustedX conservés pour l'utilisateur (déconnexion MONARC)
-    public function closeSsoSessions(UserSuperClass $user): void
+    // Supprime les jetons SSO conservés (déconnexion MONARC) ; renvoie l'adresse de déconnexion du fournisseur, s'il en a une
+    public function closeSsoSessions(UserSuperClass $user): ?string
     {
+        $endSessionUrl = null;
         foreach ($this->em->getRepository(SsoSession::class)->findBy(['userId' => $user->getId()]) as $ssoSession) {
+            $providerCode = $ssoSession->getProvider()->getCode();
+            $idToken = $this->decryptToken($ssoSession->getIdTokenEncrypted());
+            if ($endSessionUrl === null && $idToken && isset($this->config['sso_providers'][$providerCode])) {
+                $endSessionUrl = $this->getProviderInstance($providerCode)->getEndSessionUrl($idToken);
+            }
             $this->em->remove($ssoSession);
         }
         $this->em->flush();
+
+        return $endSessionUrl;
     }
 
     // Récupère toutes les identités SSO liées à un utilisateur
@@ -319,7 +330,10 @@ class IdentityManagementService
         }
 
         $providerInstance = $this->getProviderInstance($providerCode);
-        $externalIdentity = $providerInstance->handleCallback($params);
+        $externalIdentity = $providerInstance->handleCallback(
+            $params,
+            $this->getPkceVerifier($providerCode, $browserNonce, (string)$params['state'])
+        );
 
         $provider = $this->findOrCreateProvider($providerCode);
 
@@ -421,6 +435,17 @@ class IdentityManagementService
         error_log("SSO : compte {$user->getId()} lié automatiquement à $providerCode ($login)");
 
         return $identity;
+    }
+
+    // Vérificateur PKCE recalculé au retour à partir du cookie du navigateur et du state : rien à stocker, jamais dans une URL
+    private function getPkceVerifier(string $providerCode, string $browserNonce, string $state): ?string
+    {
+        if (empty($this->config['sso_providers'][$providerCode]['pkce'])) {
+            return null;
+        }
+        $key = hash('sha256', $this->getEncryptionKey() . '|pkce', true);
+
+        return $this->base64UrlEncode(hash_hmac('sha256', $browserNonce . '|' . $state, $key, true));
     }
 
     private function generateOAuthState(string $providerCode, array $context = [], ?string $csrf = null): string

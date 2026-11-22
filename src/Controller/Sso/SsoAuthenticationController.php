@@ -48,13 +48,14 @@ class SsoAuthenticationController extends AbstractActionController
     }
 
     /**
-     * Appelé par le front à la déconnexion MONARC : supprime les jetons TrustedX conservés pour la signature.
+     * Appelé par le front à la déconnexion MONARC : supprime les jetons SSO conservés et donne, s'il y a lieu,
+     * l'adresse où terminer aussi la session chez le fournisseur (Keycloak).
      */
     public function closeSessionAction()
     {
-        $this->identityService->closeSsoSessions($this->connectedUserService->getConnectedUser());
+        $endSessionUrl = $this->identityService->closeSsoSessions($this->connectedUserService->getConnectedUser());
 
-        return new JsonModel([]);
+        return new JsonModel(['endSessionUrl' => $endSessionUrl]);
     }
 
     private function setNonceCookie(string $value, int $ttl): void

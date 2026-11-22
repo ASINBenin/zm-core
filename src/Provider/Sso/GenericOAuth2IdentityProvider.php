@@ -13,9 +13,9 @@ class GenericOAuth2IdentityProvider implements IdentityProviderInterface
         $this->config = $config;
     }
 
-    public function getAuthorizationUrl(string $state): string
+    public function getAuthorizationUrl(string $state, ?string $codeVerifier = null): string
     {
-        return $this->buildAuthorizationUrl($state, $this->getRedirectUri());
+        return $this->buildAuthorizationUrl($state, $this->getRedirectUri(), $codeVerifier);
     }
 
     public function getAuthorizationUrlWithRedirect(string $state, string $redirectUri): string
@@ -23,14 +23,14 @@ class GenericOAuth2IdentityProvider implements IdentityProviderInterface
         return $this->buildAuthorizationUrl($state, $redirectUri);
     }
 
-    public function handleCallback(array $params): ExternalIdentityDto
+    public function handleCallback(array $params, ?string $codeVerifier = null): ExternalIdentityDto
     {
         $code = $params['code'] ?? null;
         if (!$code) {
             throw new Exception("Code d'autorisation OAuth2 manquant dans la réponse.", 412);
         }
 
-        $tokenResponse = $this->exchangeCodeForToken($code);
+        $tokenResponse = $this->exchangeCodeForToken($code, $codeVerifier);
         $accessToken = $tokenResponse['access_token'] ?? null;
 
         if (!$accessToken) {
@@ -39,11 +39,11 @@ class GenericOAuth2IdentityProvider implements IdentityProviderInterface
 
         $userInfo = $this->fetchUserInfo($accessToken);
 
-        if (!empty($tokenResponse['id_token'])) {
-            $jwtPayload = $this->decodeIdToken((string)$tokenResponse['id_token']);
-            if (is_array($jwtPayload)) {
-                $userInfo = array_merge($jwtPayload, $userInfo);
-            }
+        $jwtPayload = !empty($tokenResponse['id_token']) ? $this->decodeIdToken((string)$tokenResponse['id_token']) : null;
+        if (is_array($jwtPayload)) {
+            $userInfo = array_merge($jwtPayload, $userInfo);
+        } elseif (!empty($this->config['issuer'])) {
+            throw new Exception("Jeton d'identité OIDC absent ou illisible : authentification SSO rejetée.", 412);
         }
 
         $sub = isset($userInfo['sub']) ? (string)$userInfo['sub'] : null;
@@ -107,6 +107,21 @@ class GenericOAuth2IdentityProvider implements IdentityProviderInterface
         return $data;
     }
 
+    // Déconnexion chez le fournisseur (OIDC RP-Initiated Logout), retour sur la page d'accueil de l'application
+    public function getEndSessionUrl(string $idToken): ?string
+    {
+        $url = (string)($this->config['end_session_url'] ?? '');
+        if ($url === '') {
+            return null;
+        }
+        $params = [
+            'id_token_hint'            => $idToken,
+            'post_logout_redirect_uri' => substr($this->getRedirectUri(), 0, -strlen('auth/sso/callback')),
+        ];
+
+        return $url . (str_contains($url, '?') ? '&' : '?') . http_build_query($params);
+    }
+
     protected function getRedirectUri(): string
     {
         if (!empty($this->config['redirect_uri'])) {
@@ -130,7 +145,7 @@ class GenericOAuth2IdentityProvider implements IdentityProviderInterface
     }
 
 
-    private function buildAuthorizationUrl(string $state, string $redirectUri): string
+    private function buildAuthorizationUrl(string $state, string $redirectUri, ?string $codeVerifier = null): string
     {
         $params = [
             'response_type' => 'code',
@@ -139,6 +154,10 @@ class GenericOAuth2IdentityProvider implements IdentityProviderInterface
             'scope'         => $this->config['scope'] ?? 'openid profile email',
             'state'         => $state,
         ];
+        if ($codeVerifier !== null) {
+            $params['code_challenge'] = rtrim(strtr(base64_encode(hash('sha256', $codeVerifier, true)), '+/', '-_'), '=');
+            $params['code_challenge_method'] = 'S256';
+        }
 
         if (!empty($this->config['acr_values'])) {
             $params['acr_values'] = $this->config['acr_values'];
@@ -149,7 +168,7 @@ class GenericOAuth2IdentityProvider implements IdentityProviderInterface
         return $url . (str_contains($url, '?') ? '&' : '?') . http_build_query($params);
     }
 
-    protected function exchangeCodeForToken(string $code): array
+    protected function exchangeCodeForToken(string $code, ?string $codeVerifier = null): array
     {
         $tokenUrl = $this->config['token_url'] ?? '';
         $clientId = $this->config['client_id'] ?? '';
@@ -160,6 +179,9 @@ class GenericOAuth2IdentityProvider implements IdentityProviderInterface
             'code'         => $code,
             'redirect_uri' => $this->getRedirectUri(),
         ];
+        if ($codeVerifier !== null) {
+            $postData['code_verifier'] = $codeVerifier;
+        }
 
         $ch = curl_init($tokenUrl);
         curl_setopt_array($ch, [
@@ -249,8 +271,23 @@ class GenericOAuth2IdentityProvider implements IdentityProviderInterface
         if (!$this->verifyIdTokenSignature($headerB64, $payloadB64, $signatureB64, $jwksUrl)) {
             throw new Exception("Signature du id_token OIDC invalide : authentification SSO rejetée.", 412);
         }
+        if (!empty($this->config['issuer'])) {
+            $this->checkIdTokenClaims($payload);
+        }
 
         return $payload;
+    }
+
+    // Émetteur, destinataire et expiration, pour les fournisseurs dont l'émetteur est configuré
+    private function checkIdTokenClaims(array $payload): void
+    {
+        $audience = (array)($payload['aud'] ?? []);
+        if (($payload['iss'] ?? null) !== $this->config['issuer']
+            || !in_array((string)($this->config['client_id'] ?? ''), $audience, true)
+            || (int)($payload['exp'] ?? 0) < time() - 60
+        ) {
+            throw new Exception("Jeton d'identité OIDC refusé (émetteur, destinataire ou expiration) : authentification SSO rejetée.", 412);
+        }
     }
 
     private function verifyIdTokenSignature(string $headerB64, string $payloadB64, string $signatureB64, string $jwksUrl): bool

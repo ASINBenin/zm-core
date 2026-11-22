@@ -46,17 +46,17 @@ class PasswordService
         $passwordToken = new PasswordToken($token, $user, new DateTime('+1 day'));
         $this->passwordTokenTable->save($passwordToken);
 
-        $subject = 'Restore password';
+        $subject = 'Réinitialisation de votre mot de passe MONARC';
         $link = $this->configService->getHost() . '/#/passwordforgotten/' . htmlentities($token);
         $nameFrom = $this->configService->getEmail()['name'];
         $message = <<<EMAIL_MESSAGE
-<p>Hello,</p>
-<p>This is an automatically generated e-mail, please do not reply.</p>
-<p>Thank you for requesting a new password, please confirm your request by clicking on the link below :<br />
+<p>Bonjour,</p>
+<p>Vous avez demandé un nouveau mot de passe. Pour le choisir, cliquez sur le lien ci-dessous (valable 24 heures) :<br />
     <a href="$link"><strong>$link</strong></a>
 </p>
-<p>If you have not asked for a new password, we ask you to ignore this email.</p>
-<p>Best regards,<br />$nameFrom</p>
+<p>Si vous n'êtes pas à l'origine de cette demande, ignorez ce message : votre mot de passe reste inchangé.</p>
+<p>Ce message est envoyé automatiquement, merci de ne pas y répondre.</p>
+<p>Cordialement,<br />$nameFrom</p>
 EMAIL_MESSAGE;
 
         $this->mailService->send($email, $subject, $message, $this->configService->getEmail());
