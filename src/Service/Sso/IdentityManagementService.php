@@ -44,10 +44,7 @@ class IdentityManagementService
             $providerInstance = $this->getProviderInstance($providerCode);
             $encodedState = $this->generateOAuthState($providerCode, [], $browserNonce);
 
-            return $providerInstance->getAuthorizationUrl(
-                $encodedState,
-                $this->getPkceVerifier($providerCode, $browserNonce, $encodedState)
-            );
+            return $providerInstance->getAuthorizationUrl($encodedState);
         } catch (\Throwable $e) {
             error_log('SSO : ' . $e->getMessage());
 
@@ -330,10 +327,7 @@ class IdentityManagementService
         }
 
         $providerInstance = $this->getProviderInstance($providerCode);
-        $externalIdentity = $providerInstance->handleCallback(
-            $params,
-            $this->getPkceVerifier($providerCode, $browserNonce, (string)$params['state'])
-        );
+        $externalIdentity = $providerInstance->handleCallback($params);
 
         $provider = $this->findOrCreateProvider($providerCode);
 
@@ -353,7 +347,16 @@ class IdentityManagementService
                 'providerIdentifier' => $externalIdentity->providerIdentifier,
             ]);
 
-            if ($identity && !empty($externalIdentity->sub) && $identity->getSub() !== $externalIdentity->sub) {
+            if ($identity && !empty($externalIdentity->sub)) {
+                // Identifiant repris par un autre compte du fournisseur (compte supprimé puis recréé) : pas d'accès hérité
+                if (!empty($identity->getSub())) {
+                    throw new Exception(
+                        "L'identifiant {$externalIdentity->providerIdentifier} correspond à un autre compte que celui lié à MONARC. " .
+                        "Veuillez contacter votre administrateur pour lier à nouveau votre identifiant.",
+                        403
+                    );
+                }
+                // Première connexion après une liaison faite à la main : le sub est enregistré
                 $identity->setSub($externalIdentity->sub);
                 $this->em->persist($identity);
                 $this->em->flush();
@@ -435,17 +438,6 @@ class IdentityManagementService
         error_log("SSO : compte {$user->getId()} lié automatiquement à $providerCode ($login)");
 
         return $identity;
-    }
-
-    // Vérificateur PKCE recalculé au retour à partir du cookie du navigateur et du state : rien à stocker, jamais dans une URL
-    private function getPkceVerifier(string $providerCode, string $browserNonce, string $state): ?string
-    {
-        if (empty($this->config['sso_providers'][$providerCode]['pkce'])) {
-            return null;
-        }
-        $key = hash('sha256', $this->getEncryptionKey() . '|pkce', true);
-
-        return $this->base64UrlEncode(hash_hmac('sha256', $browserNonce . '|' . $state, $key, true));
     }
 
     private function generateOAuthState(string $providerCode, array $context = [], ?string $csrf = null): string

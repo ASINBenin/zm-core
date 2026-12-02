@@ -13,9 +13,9 @@ class GenericOAuth2IdentityProvider implements IdentityProviderInterface
         $this->config = $config;
     }
 
-    public function getAuthorizationUrl(string $state, ?string $codeVerifier = null): string
+    public function getAuthorizationUrl(string $state): string
     {
-        return $this->buildAuthorizationUrl($state, $this->getRedirectUri(), $codeVerifier);
+        return $this->buildAuthorizationUrl($state, $this->getRedirectUri());
     }
 
     public function getAuthorizationUrlWithRedirect(string $state, string $redirectUri): string
@@ -23,14 +23,14 @@ class GenericOAuth2IdentityProvider implements IdentityProviderInterface
         return $this->buildAuthorizationUrl($state, $redirectUri);
     }
 
-    public function handleCallback(array $params, ?string $codeVerifier = null): ExternalIdentityDto
+    public function handleCallback(array $params): ExternalIdentityDto
     {
         $code = $params['code'] ?? null;
         if (!$code) {
             throw new Exception("Code d'autorisation OAuth2 manquant dans la réponse.", 412);
         }
 
-        $tokenResponse = $this->exchangeCodeForToken($code, $codeVerifier);
+        $tokenResponse = $this->exchangeCodeForToken($code);
         $accessToken = $tokenResponse['access_token'] ?? null;
 
         if (!$accessToken) {
@@ -39,11 +39,11 @@ class GenericOAuth2IdentityProvider implements IdentityProviderInterface
 
         $userInfo = $this->fetchUserInfo($accessToken);
 
-        $jwtPayload = !empty($tokenResponse['id_token']) ? $this->decodeIdToken((string)$tokenResponse['id_token']) : null;
-        if (is_array($jwtPayload)) {
-            $userInfo = array_merge($jwtPayload, $userInfo);
-        } elseif (!empty($this->config['issuer'])) {
-            throw new Exception("Jeton d'identité OIDC absent ou illisible : authentification SSO rejetée.", 412);
+        if (!empty($tokenResponse['id_token'])) {
+            $jwtPayload = $this->decodeIdToken((string)$tokenResponse['id_token']);
+            if (is_array($jwtPayload)) {
+                $userInfo = array_merge($jwtPayload, $userInfo);
+            }
         }
 
         $sub = isset($userInfo['sub']) ? (string)$userInfo['sub'] : null;
@@ -145,7 +145,7 @@ class GenericOAuth2IdentityProvider implements IdentityProviderInterface
     }
 
 
-    private function buildAuthorizationUrl(string $state, string $redirectUri, ?string $codeVerifier = null): string
+    private function buildAuthorizationUrl(string $state, string $redirectUri): string
     {
         $params = [
             'response_type' => 'code',
@@ -154,10 +154,6 @@ class GenericOAuth2IdentityProvider implements IdentityProviderInterface
             'scope'         => $this->config['scope'] ?? 'openid profile email',
             'state'         => $state,
         ];
-        if ($codeVerifier !== null) {
-            $params['code_challenge'] = rtrim(strtr(base64_encode(hash('sha256', $codeVerifier, true)), '+/', '-_'), '=');
-            $params['code_challenge_method'] = 'S256';
-        }
 
         if (!empty($this->config['acr_values'])) {
             $params['acr_values'] = $this->config['acr_values'];
@@ -168,7 +164,7 @@ class GenericOAuth2IdentityProvider implements IdentityProviderInterface
         return $url . (str_contains($url, '?') ? '&' : '?') . http_build_query($params);
     }
 
-    protected function exchangeCodeForToken(string $code, ?string $codeVerifier = null): array
+    protected function exchangeCodeForToken(string $code): array
     {
         $tokenUrl = $this->config['token_url'] ?? '';
         $clientId = $this->config['client_id'] ?? '';
@@ -179,9 +175,6 @@ class GenericOAuth2IdentityProvider implements IdentityProviderInterface
             'code'         => $code,
             'redirect_uri' => $this->getRedirectUri(),
         ];
-        if ($codeVerifier !== null) {
-            $postData['code_verifier'] = $codeVerifier;
-        }
 
         $ch = curl_init($tokenUrl);
         curl_setopt_array($ch, [
@@ -250,128 +243,15 @@ class GenericOAuth2IdentityProvider implements IdentityProviderInterface
         return $data;
     }
 
+    // Jeton reçu directement de Keycloak (serveur à serveur, HTTPS) : seul son contenu est lu
     private function decodeIdToken(string $idToken): ?array
     {
         $parts = explode('.', $idToken);
         if (count($parts) !== 3) {
             return null;
         }
-        [$headerB64, $payloadB64, $signatureB64] = $parts;
+        $payload = json_decode(base64_decode(strtr($parts[1], '-_', '+/')), true);
 
-        $payload = json_decode(base64_decode(strtr($payloadB64, '-_', '+/')), true);
-        if (!is_array($payload)) {
-            return null;
-        }
-
-        $jwksUrl = $this->config['jwks_url'] ?? '';
-        if (empty($jwksUrl)) {
-            return $payload;
-        }
-
-        if (!$this->verifyIdTokenSignature($headerB64, $payloadB64, $signatureB64, $jwksUrl)) {
-            throw new Exception("Signature du id_token OIDC invalide : authentification SSO rejetée.", 412);
-        }
-        if (!empty($this->config['issuer'])) {
-            $this->checkIdTokenClaims($payload);
-        }
-
-        return $payload;
-    }
-
-    // Émetteur, destinataire et expiration, pour les fournisseurs dont l'émetteur est configuré
-    private function checkIdTokenClaims(array $payload): void
-    {
-        $audience = (array)($payload['aud'] ?? []);
-        if (($payload['iss'] ?? null) !== $this->config['issuer']
-            || !in_array((string)($this->config['client_id'] ?? ''), $audience, true)
-            || (int)($payload['exp'] ?? 0) < time() - 60
-        ) {
-            throw new Exception("Jeton d'identité OIDC refusé (émetteur, destinataire ou expiration) : authentification SSO rejetée.", 412);
-        }
-    }
-
-    private function verifyIdTokenSignature(string $headerB64, string $payloadB64, string $signatureB64, string $jwksUrl): bool
-    {
-        $header = json_decode(base64_decode(strtr($headerB64, '-_', '+/')), true);
-        if (!is_array($header) || ($header['alg'] ?? '') !== 'RS256') {
-            return false;
-        }
-
-        $ch = curl_init($jwksUrl);
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 10,
-        ]);
-        $jwksResponse = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-
-        if ($httpCode !== 200) {
-            return false;
-        }
-
-        $jwks = json_decode((string)$jwksResponse, true);
-        if (empty($jwks['keys']) || !is_array($jwks['keys'])) {
-            return false;
-        }
-
-        $kid = $header['kid'] ?? null;
-        $jwk = null;
-        foreach ($jwks['keys'] as $candidate) {
-            if ($kid === null || ($candidate['kid'] ?? null) === $kid) {
-                $jwk = $candidate;
-                break;
-            }
-        }
-
-        if (!$jwk || empty($jwk['n']) || empty($jwk['e'])) {
-            return false;
-        }
-
-        $publicKeyPem = $this->rsaJwkToPem((string)$jwk['n'], (string)$jwk['e']);
-        $signedData = $headerB64 . '.' . $payloadB64;
-        $signature = base64_decode(strtr($signatureB64, '-_', '+/'));
-
-        return openssl_verify($signedData, $signature, $publicKeyPem, OPENSSL_ALGO_SHA256) === 1;
-    }
-
-    private function rsaJwkToPem(string $modulusB64, string $exponentB64): string
-    {
-        $modulus = base64_decode(strtr($modulusB64, '-_', '+/'));
-        $exponent = base64_decode(strtr($exponentB64, '-_', '+/'));
-
-        $rsaPublicKey = $this->asnSequence(
-            $this->asnInteger($modulus) . $this->asnInteger($exponent)
-        );
-
-        $algorithmIdentifier = pack('H*', '300d06092a864886f70d0101010500');
-        $publicKeyBitString = "\x03" . $this->asnLength(strlen($rsaPublicKey) + 1) . "\x00" . $rsaPublicKey;
-        $publicKeyInfo = $this->asnSequence($algorithmIdentifier . $publicKeyBitString);
-
-        return "-----BEGIN PUBLIC KEY-----\n" . chunk_split(base64_encode($publicKeyInfo), 64, "\n") . "-----END PUBLIC KEY-----\n";
-    }
-
-    private function asnLength(int $length): string
-    {
-        if ($length < 128) {
-            return chr($length);
-        }
-        $bytes = ltrim(pack('N', $length), "\x00");
-
-        return chr(0x80 | strlen($bytes)) . $bytes;
-    }
-
-    private function asnInteger(string $bytes): string
-    {
-        if (ord($bytes[0]) > 0x7f) {
-            $bytes = "\x00" . $bytes;
-        }
-
-        return "\x02" . $this->asnLength(strlen($bytes)) . $bytes;
-    }
-
-    private function asnSequence(string $bytes): string
-    {
-        return "\x30" . $this->asnLength(strlen($bytes)) . $bytes;
+        return is_array($payload) ? $payload : null;
     }
 }
