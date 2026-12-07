@@ -170,7 +170,9 @@ class IdentityManagementService
         foreach ($this->em->getRepository(SsoSession::class)->findBy(['userId' => $user->getId()]) as $ssoSession) {
             $providerCode = $ssoSession->getProvider()->getCode();
             $idToken = $this->decryptToken($ssoSession->getIdTokenEncrypted());
-            if ($endSessionUrl === null && $idToken && isset($this->config['sso_providers'][$providerCode])) {
+            if ($endSessionUrl === null && $idToken && isset($this->config['sso_providers'][$providerCode])
+                && $this->isProviderActive($providerCode)
+            ) {
                 $endSessionUrl = $this->getProviderInstance($providerCode)->getEndSessionUrl($idToken);
             }
             $this->em->remove($ssoSession);
@@ -659,8 +661,17 @@ class IdentityManagementService
         if (!isset($ssoConfig[$providerCode])) {
             throw new Exception("Configuration introuvable pour le fournisseur SSO: $providerCode", 500);
         }
+        // Désactivé quand ses réglages manquent sur ce serveur : ni connexion, ni retour accepté
+        if (!$this->isProviderActive($providerCode)) {
+            throw new Exception("Le fournisseur SSO $providerCode n'est pas configuré sur ce serveur.", 412);
+        }
 
         return new GenericOAuth2IdentityProvider($ssoConfig[$providerCode]);
+    }
+
+    private function isProviderActive(string $providerCode): bool
+    {
+        return (bool)($this->config['sso_providers'][$providerCode]['is_active'] ?? true);
     }
 
     private function findOrCreateProvider(string $providerCode): Provider
