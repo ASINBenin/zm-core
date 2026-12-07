@@ -10,6 +10,7 @@ namespace Monarc\Core\Entity;
 use DateTime;
 use Doctrine\Common\Collections\ArrayCollection;
 use Doctrine\ORM\Mapping as ORM;
+use Monarc\Core\Exception\Exception;
 
 /**
  * @ORM\Table(name="users")
@@ -203,8 +204,19 @@ abstract class UserSuperClass
         return $this->password ?? '';
     }
 
+    /**
+     * Faux pour un compte qui se connecte uniquement autrement (administrateur de campagne du BO dans un FO).
+     */
+    public function canHavePassword(): bool
+    {
+        return true;
+    }
+
     public function setPassword(string $password): self
     {
+        if (!$this->canHavePassword()) {
+            throw new Exception('Ce compte se connecte sans mot de passe.', 412);
+        }
         $this->password = password_hash($password, PASSWORD_BCRYPT);
 
         return $this;

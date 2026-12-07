@@ -41,6 +41,25 @@ class UserTable extends AbstractTable
     }
 
     /**
+     * Utilisateurs actifs qui ont ce rôle, par nom.
+     *
+     * @return UserSuperClass[]
+     */
+    public function findActiveByRole(string $role): array
+    {
+        return $this->getRepository()->createQueryBuilder('u')
+            ->innerJoin('u.roles', 'r')
+            ->where('r.role = :role')
+            ->andWhere('u.status = :status')
+            ->setParameter('role', $role)
+            ->setParameter('status', UserSuperClass::STATUS_ACTIVE)
+            ->orderBy('u.lastname')
+            ->addOrderBy('u.firstname')
+            ->getQuery()
+            ->getResult();
+    }
+
+    /**
      * Adresses des utilisateurs actifs qui ont ce rôle.
      *
      * @return string[]
