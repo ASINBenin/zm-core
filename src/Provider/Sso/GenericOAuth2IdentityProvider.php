@@ -194,6 +194,13 @@ class GenericOAuth2IdentityProvider implements IdentityProviderInterface
         $error = curl_error($ch);
         curl_close($ch);
 
+        // Diagnostic de l'échange : code HTTP et erreur renvoyée, jamais les jetons
+        error_log(sprintf(
+            'SSO token exchange: HTTP %s, error=%s',
+            $httpCode,
+            json_decode((string)$response, true)['error'] ?? ($error ?: 'none')
+        ));
+
         if ($error) {
             throw new Exception("Erreur réseau lors de l'échange de token: $error", 500);
         }
