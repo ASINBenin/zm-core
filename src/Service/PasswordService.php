@@ -9,7 +9,6 @@ namespace Monarc\Core\Service;
 
 use DateTime;
 use Monarc\Core\Exception\Exception;
-use Monarc\Core\Entity\PasswordToken;
 use Monarc\Core\Entity\User;
 use Monarc\Core\Entity\UserSuperClass;
 use Monarc\Core\Table\PasswordTokenTable;
@@ -46,7 +45,9 @@ class PasswordService
         }
         $token = uniqid(bin2hex(random_bytes(random_int(20, 40))), true);
 
-        $passwordToken = new PasswordToken($token, $user, new DateTime('+1 day'));
+        // Token class of the table: the FO links it to its own User entity
+        $tokenClass = $this->passwordTokenTable->getEntityName();
+        $passwordToken = new $tokenClass($token, $user, new DateTime('+1 day'));
         $this->passwordTokenTable->save($passwordToken);
 
         $subject = 'Réinitialisation de votre mot de passe MONARC';
